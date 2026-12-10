@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -447,7 +449,7 @@ func TestRunGrafanaRejectsSweepInMultiClause(t *testing.T) {
 		toRaw:   "2025-05-01T01:00:00Z",
 	}
 
-	err := runGrafana(f)
+	err := runGrafana(context.Background(), io.Discard, f)
 	if err == nil || !strings.Contains(err.Error(), "threshold sweeps are not supported") {
 		t.Fatalf("runGrafana error = %v, want sweep rejection", err)
 	}

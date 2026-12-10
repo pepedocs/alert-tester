@@ -70,6 +70,7 @@ Examples:
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--bearer-token <token>` | `ATEST_GRAFANA_BEARER_TOKEN` env var | Auth token for Grafana |
+| `--check-metrics` | Off | Check query metric names in the datasource inventory before running the backtest |
 | `--chunk-size <duration>` | `1h` | Chunk duration for splitting queries |
 | `--step <duration>` | `30s` | Query step |
 | `--eval-interval <duration>` | `60s` | Prometheus evaluation interval for `for:` logic |
@@ -167,3 +168,52 @@ Supported formats: `2025-05-01T00:00:00Z` (RFC3339), `2025-05-01T00:00:00`, `202
 ### Durations
 
 Prometheus-style: `15s`, `5m`, `1h`, `1d`.
+
+## Metric existence
+
+Add `--check-metrics` to the normal alert-testing command to check the metrics
+used by the query against the datasource's metric inventory before backtesting:
+
+```bash
+atest grafana \
+  --grafana-url https://grafana.example.com \
+  --datasource my-prometheus-uid \
+  -q 'rate(errors_total[5m]) / rate(requests_total[5m]) > 0.01' \
+  --for 5m \
+  --from 2026-11-30 --to 2026-12-07 \
+  --check-metrics
+```
+
+The PromQL parser extracts exact metric names from every `--query` clause.
+Names are deduplicated across clauses, regardless of label filters, functions,
+or thresholds. Recording rules are checked by name, not expanded.
+Selectors without an exact metric name (such as `{__name__=~"http_.*"}`) fail
+explicitly when this flag is enabled. Queries without metric selectors need
+no inventory request. Without the flag, alert testing is unchanged.
+
+```text
+metric check:
+  errors_total: found in datasource
+  requests_total: not found in datasource
+```
+
+The command makes one authenticated GET request through Grafana's Prometheus
+datasource resources route,
+`/api/datasources/uid/<uid>/resources/api/v1/label/__name__/values`,
+then checks the extracted names locally. This is the metadata request route
+used by Grafana's Prometheus plugin, allowing the plugin to apply datasource
+authentication rather than using the generic datasource proxy.
+Only metric names are fetched, not sample values or per-series label sets.
+The inventory can still be large when a datasource has many distinct metric names.
+
+`found in datasource` means the exact name appears in the inventory, not that it has current
+samples. For Azure Managed Prometheus, this API covers all retained data.
+`not found in datasource` means the name is absent from the returned inventory, not that it
+has never existed. Other backends may have different inventory time scopes.
+This does not check historical coverage or specific label filters.
+
+Missing metrics are reported without stopping the backtest or changing its exit
+status. Inventory request failures, invalid responses, or API warnings print
+`check failed` for each extracted name, include the error, and stop the command
+with a nonzero exit code before backtesting. Inventory checks are fresh even
+when the historical alert query results are cached.

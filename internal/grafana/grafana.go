@@ -2,12 +2,14 @@ package grafana
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -40,11 +42,11 @@ type dsQueryRequest struct {
 }
 
 type dsQuery struct {
-	RefID      string            `json:"refId"`
-	Expr       string            `json:"expr"`
-	Datasource dsQueryDatasource `json:"datasource"`
-	IntervalMs int64             `json:"intervalMs"`
-	MaxDataPoints int            `json:"maxDataPoints"`
+	RefID         string            `json:"refId"`
+	Expr          string            `json:"expr"`
+	Datasource    dsQueryDatasource `json:"datasource"`
+	IntervalMs    int64             `json:"intervalMs"`
+	MaxDataPoints int               `json:"maxDataPoints"`
 }
 
 type dsQueryDatasource struct {
@@ -80,26 +82,65 @@ func (c *Client) RangeQuery(datasourceUID, expr string, from, to time.Time, step
 		return nil, 0, fmt.Errorf("creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	respBody, err := c.do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	return parseResponse(respBody)
+}
+
+func (c *Client) MetricNames(ctx context.Context, datasourceUID string) ([]string, error) {
+	endpoint := c.URL + "/api/datasources/uid/" + url.PathEscape(datasourceUID) + "/resources/api/v1/label/__name__/values"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating metric inventory request: %w", err)
+	}
+	body, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Status   string   `json:"status"`
+		Data     []string `json:"data"`
+		Error    string   `json:"error"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("parsing metric inventory: %w", err)
+	}
+	if response.Status != "success" {
+		return nil, fmt.Errorf("metric inventory returned status %q: %s", response.Status, response.Error)
+	}
+	if len(response.Warnings) > 0 {
+		return nil, fmt.Errorf("metric inventory returned warnings: %s", strings.Join(response.Warnings, "; "))
+	}
+	if response.Data == nil {
+		return nil, fmt.Errorf("metric inventory response is missing its metric-name list")
+	}
+	return response.Data, nil
+}
+
+func (c *Client) do(req *http.Request) ([]byte, error) {
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("executing request: %w", err)
+		return nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading response: %w", err)
+		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("grafana returned %d: %s", resp.StatusCode, truncate(string(respBody), 500))
+		return nil, fmt.Errorf("grafana returned %d: %s", resp.StatusCode, truncate(string(respBody), 500))
 	}
 
-	return parseResponse(respBody)
+	return respBody, nil
 }
 
 func parseExecutedStep(s string) (time.Duration, bool) {

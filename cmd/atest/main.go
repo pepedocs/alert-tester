@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -189,12 +190,13 @@ func newGrafanaCmd() *cobra.Command {
 		Use:   "grafana",
 		Short: "Test alerts against a Grafana datasource",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runGrafana(f)
+			return runGrafana(cmd.Context(), cmd.OutOrStdout(), f)
 		},
 	}
 	cmd.Flags().StringVar(&f.grafanaURL, "grafana-url", "", "Grafana base URL (required)")
 	cmd.Flags().StringVar(&f.datasource, "datasource", "", "Datasource UID (required)")
 	cmd.Flags().StringVar(&f.bearerToken, "bearer-token", "", "Bearer token (or ATEST_GRAFANA_BEARER_TOKEN env var)")
+	cmd.Flags().BoolVar(&f.checkMetrics, "check-metrics", false, "Check query metric names in the datasource inventory before testing alerts")
 	cmd.Flags().VarP(orderedTokens{tokens: &f.clauseTokens, kind: tokQuery}, "query", "q", "PromQL expression (repeatable; required at least once)")
 	for _, c := range cmpOps {
 		cmd.Flags().Var(cmpTokens{tokens: &f.clauseTokens, op: c.op}, c.flag, fmt.Sprintf("Threshold check %s RHS for preceding --query (comma-separated to sweep)", c.op))
@@ -227,6 +229,7 @@ type grafanaFlags struct {
 	grafanaURL           string
 	datasource           string
 	bearerToken          string
+	checkMetrics         bool
 	clauseTokens         []clauseToken
 	forRaw               []string
 	fromRaw              string
@@ -243,7 +246,7 @@ type grafanaFlags struct {
 	verbose              bool
 }
 
-func runGrafana(f *grafanaFlags) error {
+func runGrafana(ctx context.Context, out io.Writer, f *grafanaFlags) error {
 	chain, err := parseClauses(f.clauseTokens)
 	if err != nil {
 		return err
@@ -276,6 +279,11 @@ func runGrafana(f *grafanaFlags) error {
 	}
 
 	client := grafana.NewClient(f.grafanaURL, token)
+	if f.checkMetrics {
+		if err := checkQueryMetrics(ctx, out, client, f.datasource, chain.clauses); err != nil {
+			return err
+		}
+	}
 
 	cacheDir := f.cacheDir
 	if cacheDir == "" {
@@ -291,7 +299,7 @@ func runGrafana(f *grafanaFlags) error {
 		ChunkSize:            f.chunkSize,
 		Verbose:              f.verbose,
 		AllowHighCardinality: f.allowHighCardinality,
-		Output:               os.Stdout,
+		Output:               out,
 	}
 	if !f.noProgress {
 		eng.Progress = newProgressPrinter(os.Stderr, f.verbose)
@@ -322,7 +330,7 @@ func runGrafana(f *grafanaFlags) error {
 		CorrelationLabels: correlationLabels,
 		ForDurations:      forDurations,
 	}, runs)
-	renderGrafanaReport(os.Stdout, report, f.verbose)
+	renderGrafanaReport(out, report, f.verbose)
 
 	return nil
 }
@@ -588,16 +596,20 @@ func applyPredicate(series []model.Series, pred func(float64) bool) []model.Seri
 	return out
 }
 
-// Reject queries whose top-level op has precedence <= comparison. Concatenating
-// "query op rhs" would re-associate wrong (see docs/design.md).
-func validateQueryForComparator(q string) error {
+func parsePromQL(q string) (parser.Expr, error) {
 	p := parser.NewParser(parser.Options{
 		EnableExperimentalFunctions:  true,
 		ExperimentalDurationExpr:     true,
 		EnableExtendedRangeSelectors: true,
 		EnableBinopFillModifiers:     true,
 	})
-	expr, err := p.ParseExpr(q)
+	return p.ParseExpr(q)
+}
+
+// Reject queries whose top-level op has precedence <= comparison. Concatenating
+// "query op rhs" would re-associate wrong (see docs/design.md).
+func validateQueryForComparator(q string) error {
+	expr, err := parsePromQL(q)
 	if err != nil {
 		return fmt.Errorf("--query is not valid PromQL: %w", err)
 	}
