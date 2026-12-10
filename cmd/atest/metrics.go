@@ -50,7 +50,7 @@ func checkQueryMetrics(ctx context.Context, out io.Writer, client *grafana.Clien
 		fmt.Fprintln(out)
 		return nil
 	}
-	inventory, err := client.MetricNames(ctx, datasource)
+	inventory, err := client.MetricNamesContext(ctx, datasource)
 	if err != nil {
 		for _, name := range names {
 			fmt.Fprintf(out, "  %s: check failed\n", name)

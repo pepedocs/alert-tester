@@ -192,7 +192,7 @@ func TestGrafanaMetricCheckInventoryFailure(t *testing.T) {
 	}{
 		{name: "unauthorized", status: http.StatusUnauthorized, body: "unauthorized", err: "grafana returned 401"},
 		{name: "API error", status: http.StatusOK, body: `{"status":"error","error":"datasource unavailable"}`, err: "datasource unavailable"},
-		{name: "invalid JSON", status: http.StatusOK, body: "<html>error</html>", err: "parsing metric inventory"},
+		{name: "invalid JSON", status: http.StatusOK, body: "<html>error</html>", err: "parsing metric names"},
 		{name: "missing list", status: http.StatusOK, body: `{"status":"success"}`, err: "missing its metric-name list"},
 		{name: "null list", status: http.StatusOK, body: `{"status":"success","data":null}`, err: "missing its metric-name list"},
 		{name: "partial inventory", status: http.StatusOK, body: `{"status":"success","data":["up"],"warnings":["partial response"]}`, err: "partial response"},
